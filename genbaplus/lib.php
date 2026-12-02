@@ -28,6 +28,12 @@ const GP_TENANTS = [
   'AX4DE3B7' => ['5104567', '諸戸の家'],
 ];
 
+// トーク（2026-12-02 追加）: 直近何日分のメッセージを保存するか・1グループあたり何件読むか
+const GP_TALK_DAYS = 14;
+const GP_TALK_COUNT = 30;
+// 日程に関わりそうなメッセージの目印
+const GP_TALK_RE = '/上棟|建て?方|建方|レッカー|クレーン|ラフター|延期|変更|中止|日程|工程|雨天|順延|前倒し|ユーシン/u';
+
 // 工程表タスクのうち拾う名前
 const GP_TASK_RE = '/上棟|建て?方|建方|レッカー|クレーン|ラフター/u';
 
@@ -287,6 +293,13 @@ function gp_fetch_tenant($code, $cfg) {
       }
     } catch (Exception $e) { $site['errors'][] = 'charge: ' . $e->getMessage(); }
 
+    // トーク（グループトークの直近メッセージ）。竣工済みの現場は読まない
+    $site['talks'] = [];
+    if (!$site['end'] || $site['end'] >= date('Y-m-d')) {
+      try { $site['talks'] = gp_fetch_talks($c, $jc); }
+      catch (Exception $e) { $site['errors'][] = 'talk: ' . $e->getMessage(); }
+    }
+
     $rawSaved = true;
     $sites[] = $site;
   }
@@ -301,6 +314,59 @@ function gp_fetch_tenant($code, $cfg) {
     'seconds' => round(microtime(true) - $started, 1),
     'sites' => $sites,
   ];
+}
+
+/**
+ * 1現場のトークを読む（2026-12-02 追加・読み取りのみ）
+ * グループ一覧 → グループごとに直近 GP_TALK_COUNT 件 → GP_TALK_DAYS 日以内のものだけ返す。
+ * 発言者名は roominfo の users から引く（メッセージがあったグループだけ問い合わせる）。
+ */
+function gp_fetch_talks($c, $jc) {
+  $enc = rawurlencode($jc);
+  $gl = $c->api('POST', "/pobox/group/j/$enc/ajax/getlist");
+  $groups = is_array($gl['json']) ? $gl['json'] : [];
+  $since = (time() - GP_TALK_DAYS * 86400) * 1000;
+  $out = [];
+  foreach ($groups as $g) {
+    $gid = $g['groupId'] ?? null;
+    if (!$gid) continue;
+    $body = json_encode(['jobItemNo' => $jc, 'ids' => [(int)$gid], 'searchType' => 'GROUP',
+      'lastMessageTime' => gmdate('Y-m-d\TH:i:s.000\Z'), 'lastMessageId' => null, 'count' => GP_TALK_COUNT]);
+    $d = $c->api('POST', '/pobox/getdetail', $body);
+    $list = $d['json']['messageList'] ?? [];
+    $recent = array_values(array_filter($list, function ($m) use ($since) {
+      return !empty($m['poBoxMessageId']) && ($m['sendTime'] ?? 0) >= $since;
+    }));
+    if (!$recent) continue;
+    $names = [];
+    try {
+      $ri = $c->api('POST', "/pobox/roominfo/j/$enc/GROUP/" . rawurlencode($gid));
+      foreach (($ri['json']['users'] ?? []) as $u) {
+        $nm = $u['name'] ?? ($u['userName'] ?? '');
+        if (!empty($u['companyName'])) $nm .= '（' . $u['companyName'] . '）';
+        if (isset($u['id'])) $names[(string)$u['id']] = $nm;
+      }
+    } catch (Exception $e) { /* 名前が取れなくても本文は残す */ }
+    foreach ($recent as $m) {
+      $text = (string)($m['body'] ?? '');
+      $files = [];
+      foreach (($m['attachedFileList'] ?? []) as $f) if (!empty($f['sourceFileName'])) $files[] = $f['sourceFileName'];
+      $out[] = [
+        'id' => $m['poBoxMessageId'],
+        'time' => date('Y-m-d H:i', (int)($m['sendTime'] / 1000)),
+        'group' => $g['groupName'] ?? '',
+        'group_id' => $gid,
+        'from' => $names[(string)($m['fromLoginId'] ?? '')] ?? ('ID ' . ($m['fromLoginId'] ?? '')),
+        'body' => mb_substr($text, 0, 800),
+        'files' => $files,
+        'mentions' => array_values(array_filter(array_map(function ($x) { return $x['userName'] ?? ''; }, $m['mentions'] ?? []))),
+        'schedule_related' => (bool)preg_match(GP_TALK_RE, $text),
+        'url' => GP_HOST . $c->memberRoot . "/pobox/detail/j/$enc/group/$gid?mid=" . $m['poBoxMessageId'],
+      ];
+    }
+  }
+  usort($out, function ($a, $b) { return strcmp($b['time'], $a['time']); });
+  return $out;
 }
 
 /** 指定した会社（省略時は4社）を取得して保存。会社ごとの成否を返す */
@@ -363,11 +429,24 @@ function gp_push_sheet($all, $cfg) {
 /** 4社分をまとめた latest.json を作る */
 function gp_build_latest() {
   $dir = gp_data_dir();
-  $all = ['built_at' => date('Y-m-d H:i:s'), 'note' => '現場Plus 4社の取得結果（XServerで取得）。tasks は工程表の上棟・建て方・レッカー等と、ユーシン担当のタスク。', 'companies' => []];
+  $all = ['built_at' => date('Y-m-d H:i:s'), 'note' => '現場Plus 4社の取得結果（XServerで取得）。tasks は工程表の上棟・建て方・レッカー等と、ユーシン担当のタスク。talks は各現場のグループトーク（直近14日）、recent_talks は全現場の直近3日分（新しい順、schedule_related=日程に関わりそうな語を含む）。', 'companies' => []];
   foreach (GP_TENANTS as $code => $t) {
     $f = "$dir/$code.json";
     $all['companies'][$code] = is_file($f) ? json_decode(file_get_contents($f), true) : ['company' => $t[1], 'error' => '未取得'];
   }
+  // 直近3日のトークを新しい順に一覧にする（Claude の定期タスクはまずここを読む）
+  $cut = date('Y-m-d H:i', time() - 3 * 86400);
+  $rt = [];
+  foreach ($all['companies'] as $code => $co) {
+    foreach (($co['sites'] ?? []) as $st) {
+      foreach (($st['talks'] ?? []) as $m) {
+        if ($m['time'] < $cut) continue;
+        $rt[] = ['company' => $co['company'] ?? '', 'site_id' => $st['site_id'] ?? '', 'site_name' => $st['name'] ?? ''] + $m;
+      }
+    }
+  }
+  usort($rt, function ($a, $b) { return strcmp($b['time'], $a['time']); });
+  $all['recent_talks'] = $rt;
   file_put_contents("$dir/latest.json", json_encode($all, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT), LOCK_EX);
   return $all;
 }
