@@ -418,3 +418,33 @@ function gp_probe_pobox($code, $site, $group = '') {
   gp_log("調査(pobox) {$c->name}: paths=" . count($paths) . ' scripts=' . count($out['scripts']));
   return $out;
 }
+
+/** 調査用2: トークの一覧・グループ・メッセージの応答形式を確認（読み取りのみ） */
+function gp_probe_talk($code, $site, $group) {
+  $cfg = gp_config();
+  $c = new GpClient($code);
+  $c->login($cfg['login_id'], $cfg['password']);
+  $out = [];
+  $short = function ($r) { return ['status' => $r['status'], 'head' => mb_substr($r['raw'], 0, 3000)]; };
+  $r = $c->api('POST', '/pobox/ajax/jobitemlist');
+  gp_save_raw($code, 'probe_jobitemlist', $r['raw']);
+  $out['jobitemlist'] = $short($r);
+  if ($site !== '') {
+    $enc = rawurlencode($site);
+    $r = $c->api('POST', "/pobox/group/j/$enc/ajax/getlist");
+    gp_save_raw($code, 'probe_grouplist', $r['raw']);
+    $out['grouplist'] = $short($r);
+    if ($group !== '') {
+      $body = json_encode(['jobItemNo' => $site, 'ids' => [(int)$group], 'searchType' => 'GROUP',
+        'lastMessageTime' => gmdate('Y-m-d\TH:i:s.000\Z'), 'lastMessageId' => null, 'count' => 5]);
+      $r = $c->api('POST', '/pobox/getdetail', $body);
+      gp_save_raw($code, 'probe_getdetail', $r['raw']);
+      $out['getdetail'] = $short($r);
+    }
+  }
+  $r = $c->req('GET', $c->memberRoot . '/dashboard/pobox');
+  gp_save_raw($code, 'probe_dashboard_pobox', $r['body']);
+  $out['dashboard_pobox'] = ['status' => $r['status'], 'bytes' => strlen($r['body'])];
+  gp_log("調査(talk) {$c->name}: " . json_encode(array_map(function ($x) { return $x['status']; }, $out)));
+  return $out;
+}

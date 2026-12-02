@@ -54,7 +54,7 @@ if (isset($_GET['probe'])) {
   if (!isset(GP_TENANTS[$code])) out(['ok' => false, 'error' => 'code'], 400);
   $site = preg_replace('/[^A-Za-z0-9\-]/', '', (string)($_GET['site'] ?? ''));
   $group = preg_replace('/[^0-9]/', '', (string)($_GET['group'] ?? ''));
-  try { out(['ok' => true, 'probe' => gp_probe_pobox($code, $site, $group)]); }
+  try { out(['ok' => true, 'probe' => ($_GET['probe'] === 'talk' ? gp_probe_talk($code, $site, $group) : gp_probe_pobox($code, $site, $group))]); }
   catch (Exception $e) { out(['ok' => false, 'error' => $e->getMessage()], 500); }
 }
 
