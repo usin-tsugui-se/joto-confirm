@@ -371,3 +371,50 @@ function gp_build_latest() {
   file_put_contents("$dir/latest.json", json_encode($all, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT), LOCK_EX);
   return $all;
 }
+
+/* ---------------- 調査用（読み取りのみ） 2026-12-02 ----------------
+ * トーク（pobox）の取得方法を調べるため、トーク画面のHTMLと読み込まれるJSから
+ * pobox / talk / message を含むURLを抜き出す。現場Plus側には何も書き込まない（GETのみ）。
+ */
+function gp_probe_pobox($code, $site, $group = '') {
+  $cfg = gp_config();
+  $c = new GpClient($code);
+  $c->login($cfg['login_id'], $cfg['password']);
+  $pages = [$c->memberRoot . '/pobox'];
+  if ($site !== '') {
+    $pages[] = $c->memberRoot . '/pobox/detail/j/' . rawurlencode($site);
+    if ($group !== '') $pages[] = $c->memberRoot . '/pobox/detail/j/' . rawurlencode($site) . '/group/' . rawurlencode($group);
+  }
+  $out = ['memberRoot' => $c->memberRoot, 'pages' => [], 'paths' => [], 'scripts' => []];
+  $scripts = [];
+  $paths = [];
+  $re = '/[\'"`](\/?[A-Za-z0-9_\/\-\{\}\.\$\+:]*(?:pobox|talk|Talk|message|Message|chat|Chat)[A-Za-z0-9_\/\-\{\}\.\$\+:]*)[\'"`]/';
+  foreach ($pages as $i => $p) {
+    $r = $c->req('GET', $p);
+    $html = $r['body'];
+    gp_save_raw($code, 'probe_page' . $i, $html);
+    $title = preg_match('/<title>([^<]*)<\/title>/u', $html, $m) ? $m[1] : '';
+    $out['pages'][] = ['url' => $p, 'status' => $r['status'], 'final' => $r['url'], 'bytes' => strlen($html), 'title' => $title,
+      'login' => strpos($html, 'loginAction') !== false];
+    if (preg_match_all('/<script[^>]+src=["\']([^"\']+\.js[^"\']*)["\']/i', $html, $mm)) foreach ($mm[1] as $s) $scripts[$s] = 1;
+    if (preg_match_all($re, $html, $mm)) foreach ($mm[1] as $s) $paths[$s] = 'page' . $i;
+  }
+  $n = 0;
+  foreach (array_keys($scripts) as $s) {
+    if (strpos($s, 'http') === 0 && strpos($s, GP_HOST) !== 0) continue;
+    if (strpos($s, '/') !== 0 && strpos($s, 'http') !== 0) continue;
+    if (++$n > 25) break;
+    try {
+      $r = $c->req('GET', $s);
+      $js = $r['body'];
+      $hit = 0;
+      if (preg_match_all($re, $js, $mm)) foreach ($mm[1] as $x) { if (strlen($x) < 120) { $paths[$x] = basename(parse_url($s, PHP_URL_PATH)); $hit++; } }
+      $out['scripts'][] = ['src' => $s, 'status' => $r['status'], 'bytes' => strlen($js), 'hits' => $hit];
+    } catch (Exception $e) { $out['scripts'][] = ['src' => $s, 'error' => $e->getMessage()]; }
+  }
+  ksort($paths);
+  $out['paths'] = $paths;
+  gp_save_raw($code, 'probe_result', $out);
+  gp_log("調査(pobox) {$c->name}: paths=" . count($paths) . ' scripts=' . count($out['scripts']));
+  return $out;
+}
