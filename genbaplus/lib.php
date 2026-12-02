@@ -344,7 +344,8 @@ function gp_fetch_talks($c, $jc) {
       static $riSaved = [];
       if (empty($riSaved[$c->code])) { gp_save_raw($c->code, 'roominfo_sample', $ri['raw']); $riSaved[$c->code] = 1; }
       foreach (($ri['json']['users'] ?? []) as $u) {
-        $nm = $u['name'] ?? ($u['userName'] ?? '');
+        $nm = trim(($u['nameLast'] ?? '') . ' ' . ($u['nameFirst'] ?? ''));
+        if ($nm === '') $nm = $u['name'] ?? ($u['userName'] ?? '');
         if (!empty($u['companyName'])) $nm .= '（' . $u['companyName'] . '）';
         if (isset($u['id'])) $names[(string)$u['id']] = $nm;
       }
