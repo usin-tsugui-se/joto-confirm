@@ -341,6 +341,8 @@ function gp_fetch_talks($c, $jc) {
     $names = [];
     try {
       $ri = $c->api('POST', "/pobox/roominfo/j/$enc/GROUP/" . rawurlencode($gid));
+      static $riSaved = [];
+      if (empty($riSaved[$c->code])) { gp_save_raw($c->code, 'roominfo_sample', $ri['raw']); $riSaved[$c->code] = 1; }
       foreach (($ri['json']['users'] ?? []) as $u) {
         $nm = $u['name'] ?? ($u['userName'] ?? '');
         if (!empty($u['companyName'])) $nm .= '（' . $u['companyName'] . '）';
